@@ -11,6 +11,8 @@ import org.sopt.routee.auth.internal.exception.InvalidTokenException;
 import org.sopt.routee.auth.internal.jwt.JwtParser;
 import org.sopt.routee.auth.internal.jwt.JwtProvider;
 import org.sopt.routee.auth.internal.jwt.JwtValidator;
+import org.sopt.routee.auth.internal.jwt.MemberIdLogContext;
+import org.sopt.routee.auth.internal.jwt.TokenFailureReason;
 import org.sopt.routee.auth.internal.jwt.TokenType;
 import org.sopt.routee.auth.internal.service.dto.result.TokenResult;
 import org.sopt.routee.external.api.port.OidcVerifyPort;
@@ -37,12 +39,14 @@ public class AuthService {
 	private final JwtProperties jwtProperties;
 	private final RefreshTokenRepository refreshTokenRepository;
 	private final TokenBlacklistRepository tokenBlacklistRepository;
+	private final MemberIdLogContext memberIdLogContext;
 
 	public TokenResult login(LoginCommand command) {
 		String oauthId = oidcVerifyPort.extractSubject(command.provider(), command.idToken());
 
 		TokenClaimsResult tokenClaims =
 			memberUseCase.getTokenResult(oauthId, command.provider(), command.authorizationCode());
+		memberIdLogContext.bind(tokenClaims.memberId());
 
 		TokenResult tokenResult = issueTokenPair(tokenClaims.memberId(), tokenClaims.memberRole());
 		log.info("Login succeeded. memberId={}, provider={}", tokenClaims.memberId(), command.provider());
@@ -52,16 +56,23 @@ public class AuthService {
 
 	public TokenResult reissue(String refreshToken) {
 		Claims claims = jwtValidator.validate(refreshToken);
+		memberIdLogContext.bindVerified(claims);
 
 		if (jwtParser.extractTokenType(claims) != TokenType.REFRESH) {
+			log.info("Token reissue rejected. reason={}", TokenFailureReason.NOT_REFRESH_TOKEN);
 			throw new InvalidTokenException();
 		}
 
 		if (!refreshTokenRepository.deleteIfExists(refreshToken)) {
+			log.info("Token reissue rejected. reason={}", TokenFailureReason.REFRESH_TOKEN_NOT_FOUND);
 			throw new InvalidTokenException();
 		}
 
-		return issueTokenPair(jwtParser.extractMemberId(claims), jwtParser.extractMemberRole(claims).name());
+		long memberId = jwtParser.extractMemberId(claims);
+		TokenResult tokenResult = issueTokenPair(memberId, jwtParser.extractMemberRole(claims).name());
+		log.info("Token reissue succeeded. memberId={}", memberId);
+
+		return tokenResult;
 	}
 
 	public void logout(String accessToken, String refreshToken) {
