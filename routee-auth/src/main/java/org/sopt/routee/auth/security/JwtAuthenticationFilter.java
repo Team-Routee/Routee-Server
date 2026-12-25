@@ -75,11 +75,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 			String accessToken = TokenExtractor.extract(request.getHeader(HttpHeaders.AUTHORIZATION));
 
 			if (accessToken != null) {
-				Claims claims = validate(accessToken);
+				boolean blacklisted = tokenBlacklistRepository.isBlacklisted(accessToken);
+				Claims claims = validate(accessToken, blacklisted);
 
 				long memberId = jwtParser.extractMemberId(claims);
 				memberIdLogContext.bind(memberId);
-				rejectIfBlacklisted(accessToken);
+				rejectIfBlacklisted(blacklisted);
 
 				MemberRole role = jwtParser.extractMemberRole(claims);
 
@@ -105,19 +106,19 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 		filterChain.doFilter(request, response);
 	}
 
-	private Claims validate(String accessToken) {
+	private Claims validate(String accessToken, boolean blacklisted) {
 		try {
 			return jwtValidator.validate(accessToken);
 		} catch (TokenExpiredException e) {
 			e.memberId().ifPresent(memberIdLogContext::bindIfAbsent);
-			rejectIfBlacklisted(accessToken);
+			rejectIfBlacklisted(blacklisted);
 			log.info("JWT validation failed. reason={}", TokenFailureReason.EXPIRED);
 			throw e;
 		}
 	}
 
-	private void rejectIfBlacklisted(String accessToken) {
-		if (tokenBlacklistRepository.isBlacklisted(accessToken)) {
+	private void rejectIfBlacklisted(boolean blacklisted) {
+		if (blacklisted) {
 			log.info("Access token rejected. reason={}", TokenFailureReason.BLACKLISTED);
 			throw new InvalidTokenException();
 		}

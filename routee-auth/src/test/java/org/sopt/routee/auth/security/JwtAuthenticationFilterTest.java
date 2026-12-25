@@ -8,6 +8,7 @@ import static org.sopt.routee.auth.support.TestTokens.*;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +50,7 @@ class JwtAuthenticationFilterTest {
 	private final Map<String, String> mdcAtResolve = new HashMap<>();
 	private final Exception[] resolvedException = new Exception[1];
 
+	private JwtValidator jwtValidator;
 	private JwtAuthenticationFilter filter;
 	private MockFilterChain chain;
 
@@ -56,8 +58,9 @@ class JwtAuthenticationFilterTest {
 	void setUp() {
 		JwtParser jwtParser = new JwtParser();
 		MemberIdLogContext memberIdLogContext = new MemberIdLogContext();
+		jwtValidator = spy(new JwtValidator(KEY, PROPERTIES, jwtParser));
 		filter = new JwtAuthenticationFilter(
-			new JwtValidator(KEY, PROPERTIES, jwtParser),
+			jwtValidator,
 			jwtParser,
 			tokenBlacklistRepository,
 			memberUseCase,
@@ -136,7 +139,7 @@ class JwtAuthenticationFilterTest {
 	}
 
 	@Test
-	@DisplayName("서명이 유효하지 않은 토큰이면 블랙리스트 조회 없이 INVALID_TOKEN으로 위임하고 memberId를 기록하지 않는다")
+	@DisplayName("서명이 유효하지 않은 토큰이면 INVALID_TOKEN으로 위임하고 memberId를 기록하지 않는다")
 	void invalidSignatureToken(CapturedOutput output) throws Exception {
 		String token = token(OTHER_KEY, ISSUER, String.valueOf(MEMBER_ID), "access", Instant.now().plusSeconds(600));
 
@@ -145,7 +148,29 @@ class JwtAuthenticationFilterTest {
 		assertThat(resolvedException[0]).isInstanceOf(InvalidTokenException.class);
 		assertThat(mdcAtResolve).doesNotContainKey("memberId");
 		assertThat(output).contains("reason=INVALID_SIGNATURE");
-		verifyNoInteractions(tokenBlacklistRepository, memberUseCase);
+		verifyNoInteractions(memberUseCase);
+	}
+
+	@Test
+	@DisplayName("JWT 검증 직후 블랙리스트 키가 TTL 만료로 사라져도, 검증 전에 조회한 결과로 로그아웃된 토큰을 거부한다")
+	void blacklistKeyExpiresRightAfterValidation(CapturedOutput output) throws Exception {
+		String token = valid(MEMBER_ID, "access");
+		AtomicBoolean blacklistKeyExpired = new AtomicBoolean(false);
+		when(tokenBlacklistRepository.isBlacklisted(token)).thenAnswer(invocation -> !blacklistKeyExpired.get());
+		doAnswer(invocation -> {
+			Object claims = invocation.callRealMethod();
+			blacklistKeyExpired.set(true);
+			return claims;
+		}).when(jwtValidator).validate(token);
+
+		filter.doFilter(request(token), new MockHttpServletResponse(), chain);
+
+		assertThat(resolvedException[0]).isInstanceOf(InvalidTokenException.class);
+		assertThat(mdcAtResolve).containsEntry("memberId", String.valueOf(MEMBER_ID));
+		assertThat(output).contains("reason=BLACKLISTED");
+		assertThat(chain.getRequest()).isNull();
+		assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+		verifyNoInteractions(memberUseCase);
 	}
 
 	@Test
