@@ -8,6 +8,7 @@ import org.sopt.routee.auth.internal.repository.RefreshTokenRepository;
 import org.sopt.routee.auth.internal.repository.TokenBlacklistRepository;
 import org.sopt.routee.auth.internal.service.dto.command.LoginCommand;
 import org.sopt.routee.auth.internal.exception.InvalidTokenException;
+import org.sopt.routee.auth.internal.exception.TokenExpiredException;
 import org.sopt.routee.auth.internal.jwt.JwtParser;
 import org.sopt.routee.auth.internal.jwt.JwtProvider;
 import org.sopt.routee.auth.internal.jwt.JwtValidator;
@@ -55,8 +56,9 @@ public class AuthService {
 	}
 
 	public TokenResult reissue(String refreshToken) {
-		Claims claims = jwtValidator.validate(refreshToken);
-		memberIdLogContext.bindVerified(claims);
+		Claims claims = validate(refreshToken);
+		long memberId = jwtParser.extractMemberId(claims);
+		memberIdLogContext.bind(memberId);
 
 		if (jwtParser.extractTokenType(claims) != TokenType.REFRESH) {
 			log.info("Token reissue rejected. reason={}", TokenFailureReason.NOT_REFRESH_TOKEN);
@@ -68,7 +70,6 @@ public class AuthService {
 			throw new InvalidTokenException();
 		}
 
-		long memberId = jwtParser.extractMemberId(claims);
 		TokenResult tokenResult = issueTokenPair(memberId, jwtParser.extractMemberRole(claims).name());
 		log.info("Token reissue succeeded. memberId={}", memberId);
 
@@ -76,8 +77,8 @@ public class AuthService {
 	}
 
 	public void logout(String accessToken, String refreshToken) {
-		Claims accessClaims = jwtValidator.validate(accessToken);
-		Claims refreshClaims = jwtValidator.validate(refreshToken);
+		Claims accessClaims = validate(accessToken);
+		Claims refreshClaims = validate(refreshToken);
 
 		if (jwtParser.extractTokenType(refreshClaims) != TokenType.REFRESH) {
 			throw new InvalidTokenException();
@@ -101,6 +102,16 @@ public class AuthService {
 
 		tokenBlacklistRepository.blacklistHash(accessTokenHash, ttl);
 		refreshTokenRepository.deleteHash(refreshTokenHash);
+	}
+
+	private Claims validate(String token) {
+		try {
+			return jwtValidator.validate(token);
+		} catch (TokenExpiredException e) {
+			e.memberId().ifPresent(memberIdLogContext::bindIfAbsent);
+			log.info("JWT validation failed. reason={}", TokenFailureReason.EXPIRED);
+			throw e;
+		}
 	}
 
 	private TokenResult issueTokenPair(long memberId, String memberRole) {

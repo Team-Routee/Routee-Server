@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.sopt.routee.auth.support.TestTokens.*;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -54,9 +55,9 @@ class JwtAuthenticationFilterTest {
 	@BeforeEach
 	void setUp() {
 		JwtParser jwtParser = new JwtParser();
-		MemberIdLogContext memberIdLogContext = new MemberIdLogContext(KEY, PROPERTIES, jwtParser);
+		MemberIdLogContext memberIdLogContext = new MemberIdLogContext();
 		filter = new JwtAuthenticationFilter(
-			new JwtValidator(KEY, PROPERTIES, memberIdLogContext),
+			new JwtValidator(KEY, PROPERTIES, jwtParser),
 			jwtParser,
 			tokenBlacklistRepository,
 			memberUseCase,
@@ -103,11 +104,11 @@ class JwtAuthenticationFilterTest {
 		assertThat(mdcAtResolve).containsEntry("memberId", String.valueOf(MEMBER_ID));
 		assertThat(chain.getRequest()).isNull();
 		assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
-		assertThat(output).contains("reason=EXPIRED");
+		assertThat(output).contains("reason=EXPIRED").doesNotContain("reason=BLACKLISTED");
 	}
 
 	@Test
-	@DisplayName("블랙리스트 토큰이면 기존처럼 검증 전에 INVALID_TOKEN으로 위임하고 memberId와 원인을 기록한다")
+	@DisplayName("블랙리스트 토큰이면 INVALID_TOKEN으로 위임하고 memberId와 원인을 기록한다")
 	void blacklistedToken(CapturedOutput output) throws Exception {
 		String token = valid(MEMBER_ID, "access");
 		when(tokenBlacklistRepository.isBlacklisted(token)).thenReturn(true);
@@ -118,6 +119,33 @@ class JwtAuthenticationFilterTest {
 		assertThat(mdcAtResolve).containsEntry("memberId", String.valueOf(MEMBER_ID));
 		assertThat(output).contains("reason=BLACKLISTED");
 		verifyNoInteractions(memberUseCase);
+	}
+
+	@Test
+	@DisplayName("만료된 블랙리스트 토큰이면 기존처럼 INVALID_TOKEN으로 위임하고, 실패 사유는 BLACKLISTED만 기록한다")
+	void expiredBlacklistedToken(CapturedOutput output) throws Exception {
+		String token = expired(MEMBER_ID, "access");
+		when(tokenBlacklistRepository.isBlacklisted(token)).thenReturn(true);
+
+		filter.doFilter(request(token), new MockHttpServletResponse(), chain);
+
+		assertThat(resolvedException[0]).isInstanceOf(InvalidTokenException.class);
+		assertThat(mdcAtResolve).containsEntry("memberId", String.valueOf(MEMBER_ID));
+		assertThat(output).contains("reason=BLACKLISTED").doesNotContain("reason=EXPIRED");
+		verifyNoInteractions(memberUseCase);
+	}
+
+	@Test
+	@DisplayName("서명이 유효하지 않은 토큰이면 블랙리스트 조회 없이 INVALID_TOKEN으로 위임하고 memberId를 기록하지 않는다")
+	void invalidSignatureToken(CapturedOutput output) throws Exception {
+		String token = token(OTHER_KEY, ISSUER, String.valueOf(MEMBER_ID), "access", Instant.now().plusSeconds(600));
+
+		filter.doFilter(request(token), new MockHttpServletResponse(), chain);
+
+		assertThat(resolvedException[0]).isInstanceOf(InvalidTokenException.class);
+		assertThat(mdcAtResolve).doesNotContainKey("memberId");
+		assertThat(output).contains("reason=INVALID_SIGNATURE");
+		verifyNoInteractions(tokenBlacklistRepository, memberUseCase);
 	}
 
 	@Test

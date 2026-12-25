@@ -49,12 +49,12 @@ class AuthServiceTest {
 	@BeforeEach
 	void setUp() {
 		JwtParser jwtParser = new JwtParser();
-		MemberIdLogContext memberIdLogContext = new MemberIdLogContext(KEY, PROPERTIES, jwtParser);
+		MemberIdLogContext memberIdLogContext = new MemberIdLogContext();
 		authService = new AuthService(
 			oidcVerifyPort,
 			memberUseCase,
 			new JwtProvider(KEY, PROPERTIES),
-			new JwtValidator(KEY, PROPERTIES, memberIdLogContext),
+			new JwtValidator(KEY, PROPERTIES, jwtParser),
 			jwtParser,
 			PROPERTIES,
 			refreshTokenRepository,
@@ -84,13 +84,38 @@ class AuthServiceTest {
 	}
 
 	@Test
-	@DisplayName("만료된 Refresh Token이면 기존처럼 TOKEN_EXPIRED이며 memberId를 기록한다")
-	void expiredRefreshToken() {
+	@DisplayName("만료된 Refresh Token이면 기존처럼 TOKEN_EXPIRED이며 memberId를 바인딩한 뒤 EXPIRED 로그를 남긴다")
+	void expiredRefreshToken(CapturedOutput output) {
 		assertThatThrownBy(() -> authService.reissue(expired(MEMBER_ID, "refresh")))
 			.isInstanceOf(TokenExpiredException.class);
 
 		assertThat(MDC.get("memberId")).isEqualTo(String.valueOf(MEMBER_ID));
+		assertThat(output).contains("reason=EXPIRED");
 		verifyNoInteractions(refreshTokenRepository);
+	}
+
+	@Test
+	@DisplayName("로그아웃 시 Refresh Token이 만료되면 TOKEN_EXPIRED이며, 필터에서 인증된 memberId를 덮어쓰지 않고 EXPIRED 로그를 남긴다")
+	void logoutWithExpiredRefreshToken(CapturedOutput output) {
+		MDC.put("memberId", String.valueOf(MEMBER_ID));
+
+		assertThatThrownBy(() -> authService.logout(valid(MEMBER_ID, "access"), expired(2L, "refresh")))
+			.isInstanceOf(TokenExpiredException.class);
+
+		assertThat(MDC.get("memberId")).isEqualTo(String.valueOf(MEMBER_ID));
+		assertThat(output).contains("reason=EXPIRED");
+		verifyNoInteractions(tokenBlacklistRepository, refreshTokenRepository);
+	}
+
+	@Test
+	@DisplayName("로그아웃 시 Access Token이 만료되면 TOKEN_EXPIRED이며 memberId를 바인딩한 뒤 EXPIRED 로그를 남긴다")
+	void logoutWithExpiredAccessToken(CapturedOutput output) {
+		assertThatThrownBy(() -> authService.logout(expired(MEMBER_ID, "access"), valid(MEMBER_ID, "refresh")))
+			.isInstanceOf(TokenExpiredException.class);
+
+		assertThat(MDC.get("memberId")).isEqualTo(String.valueOf(MEMBER_ID));
+		assertThat(output).contains("reason=EXPIRED");
+		verifyNoInteractions(tokenBlacklistRepository, refreshTokenRepository);
 	}
 
 	@Test

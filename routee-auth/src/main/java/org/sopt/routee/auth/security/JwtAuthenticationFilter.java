@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.List;
 
 import org.sopt.routee.auth.internal.exception.InvalidTokenException;
+import org.sopt.routee.auth.internal.exception.TokenExpiredException;
 import org.sopt.routee.auth.internal.jwt.JwtParser;
 import org.sopt.routee.auth.internal.jwt.JwtValidator;
 import org.sopt.routee.auth.internal.jwt.MemberIdLogContext;
@@ -74,16 +75,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 			String accessToken = TokenExtractor.extract(request.getHeader(HttpHeaders.AUTHORIZATION));
 
 			if (accessToken != null) {
-				if (tokenBlacklistRepository.isBlacklisted(accessToken)) {
-					memberIdLogContext.bindFromToken(accessToken);
-					log.info("Access token rejected. reason={}", TokenFailureReason.BLACKLISTED);
-					throw new InvalidTokenException();
-				}
-
-				Claims claims = jwtValidator.validate(accessToken);
+				Claims claims = validate(accessToken);
 
 				long memberId = jwtParser.extractMemberId(claims);
 				memberIdLogContext.bind(memberId);
+				rejectIfBlacklisted(accessToken);
+
 				MemberRole role = jwtParser.extractMemberRole(claims);
 
 				if (!memberUseCase.existsById(memberId)) {
@@ -106,5 +103,23 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 		}
 
 		filterChain.doFilter(request, response);
+	}
+
+	private Claims validate(String accessToken) {
+		try {
+			return jwtValidator.validate(accessToken);
+		} catch (TokenExpiredException e) {
+			e.memberId().ifPresent(memberIdLogContext::bindIfAbsent);
+			rejectIfBlacklisted(accessToken);
+			log.info("JWT validation failed. reason={}", TokenFailureReason.EXPIRED);
+			throw e;
+		}
+	}
+
+	private void rejectIfBlacklisted(String accessToken) {
+		if (tokenBlacklistRepository.isBlacklisted(accessToken)) {
+			log.info("Access token rejected. reason={}", TokenFailureReason.BLACKLISTED);
+			throw new InvalidTokenException();
+		}
 	}
 }

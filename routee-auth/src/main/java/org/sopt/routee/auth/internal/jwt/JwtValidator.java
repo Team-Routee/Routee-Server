@@ -1,5 +1,7 @@
 package org.sopt.routee.auth.internal.jwt;
 
+import java.util.Optional;
+
 import javax.crypto.SecretKey;
 
 import org.sopt.routee.auth.internal.config.JwtProperties;
@@ -25,7 +27,7 @@ public class JwtValidator {
 
 	private final SecretKey jwtSecretKey;
 	private final JwtProperties jwtProperties;
-	private final MemberIdLogContext memberIdLogContext;
+	private final JwtParser jwtParser;
 
 	public Claims validate(String token) {
 		try {
@@ -36,12 +38,24 @@ public class JwtValidator {
 				.parseSignedClaims(token)
 				.getPayload();
 		} catch (ExpiredJwtException e) {
-			memberIdLogContext.bindExpired(e.getClaims());
-			log.info("JWT validation failed. reason={}", TokenFailureReason.EXPIRED);
-			throw new TokenExpiredException();
+			throw extractExpiredMemberId(e.getClaims())
+				.map(TokenExpiredException::new)
+				.orElseGet(TokenExpiredException::new);
 		} catch (JwtException e) {
 			log.info("JWT validation failed. reason={}", classify(e));
 			throw new InvalidTokenException();
+		}
+	}
+
+	private Optional<Long> extractExpiredMemberId(Claims claims) {
+		if (!jwtProperties.issuer().equals(claims.getIssuer())) {
+			return Optional.empty();
+		}
+		try {
+			return Optional.of(jwtParser.extractMemberId(claims));
+		} catch (NumberFormatException e) {
+			// 로그용 추출 실패가 응답에 영향을 주지 않도록 무시
+			return Optional.empty();
 		}
 	}
 

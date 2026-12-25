@@ -20,8 +20,7 @@ class JwtValidatorTest {
 
 	private static final long MEMBER_ID = 7L;
 
-	private final MemberIdLogContext memberIdLogContext = new MemberIdLogContext(KEY, PROPERTIES, new JwtParser());
-	private final JwtValidator jwtValidator = new JwtValidator(KEY, PROPERTIES, memberIdLogContext);
+	private final JwtValidator jwtValidator = new JwtValidator(KEY, PROPERTIES, new JwtParser());
 
 	@AfterEach
 	void tearDown() {
@@ -29,35 +28,35 @@ class JwtValidatorTest {
 	}
 
 	@Test
-	@DisplayName("서명과 issuer가 유효한 만료 토큰은 TOKEN_EXPIRED를 유지하고 memberId를 MDC에 기록한다")
+	@DisplayName("서명과 issuer가 유효한 만료 토큰은 TOKEN_EXPIRED 예외에 memberId를 담고, MDC 바인딩과 EXPIRED 로그는 호출부에 맡긴다")
 	void expiredToken(CapturedOutput output) {
 		String token = expired(MEMBER_ID, "access");
 
-		assertThatThrownBy(() -> jwtValidator.validate(token)).isInstanceOf(TokenExpiredException.class);
+		assertThatThrownBy(() -> jwtValidator.validate(token))
+			.isInstanceOfSatisfying(TokenExpiredException.class,
+				e -> assertThat(e.memberId()).contains(MEMBER_ID));
 
-		assertThat(MDC.get("memberId")).isEqualTo(String.valueOf(MEMBER_ID));
-		assertThat(output).contains("reason=EXPIRED");
+		assertThat(MDC.get("memberId")).isNull();
+		assertThat(output).doesNotContain("reason=EXPIRED");
 	}
 
 	@Test
-	@DisplayName("만료 토큰이라도 서명이 일치하지 않으면 INVALID_TOKEN이며 memberId를 기록하지 않는다")
+	@DisplayName("만료 토큰이라도 서명이 일치하지 않으면 INVALID_TOKEN이며 원인을 INVALID_SIGNATURE로 기록한다")
 	void expiredTokenWithInvalidSignature(CapturedOutput output) {
 		String token = token(OTHER_KEY, ISSUER, String.valueOf(MEMBER_ID), "access", Instant.now().minusSeconds(600));
 
 		assertThatThrownBy(() -> jwtValidator.validate(token)).isInstanceOf(InvalidTokenException.class);
 
-		assertThat(MDC.get("memberId")).isNull();
 		assertThat(output).contains("reason=INVALID_SIGNATURE");
 	}
 
 	@Test
-	@DisplayName("만료 토큰의 issuer가 일치하지 않으면 기존 응답(TOKEN_EXPIRED)은 유지하되 memberId를 기록하지 않는다")
+	@DisplayName("만료 토큰의 issuer가 일치하지 않으면 기존 응답(TOKEN_EXPIRED)은 유지하되 memberId를 담지 않는다")
 	void expiredTokenWithInvalidIssuer() {
 		String token = token(KEY, "other-issuer", String.valueOf(MEMBER_ID), "access", Instant.now().minusSeconds(600));
 
-		assertThatThrownBy(() -> jwtValidator.validate(token)).isInstanceOf(TokenExpiredException.class);
-
-		assertThat(MDC.get("memberId")).isNull();
+		assertThatThrownBy(() -> jwtValidator.validate(token))
+			.isInstanceOfSatisfying(TokenExpiredException.class, e -> assertThat(e.memberId()).isEmpty());
 	}
 
 	@Test
@@ -67,28 +66,15 @@ class JwtValidatorTest {
 
 		assertThatThrownBy(() -> jwtValidator.validate(token)).isInstanceOf(InvalidTokenException.class);
 
-		assertThat(MDC.get("memberId")).isNull();
 		assertThat(output).contains("reason=INVALID_CLAIM");
 	}
 
 	@Test
-	@DisplayName("만료 토큰의 subject가 숫자가 아니면 기존 응답은 유지하고 memberId를 기록하지 않는다")
+	@DisplayName("만료 토큰의 subject가 숫자가 아니면 기존 응답은 유지하고 memberId를 담지 않는다")
 	void expiredTokenWithNonNumericSubject() {
 		String token = token(KEY, ISSUER, "abc", "access", Instant.now().minusSeconds(600));
 
-		assertThatThrownBy(() -> jwtValidator.validate(token)).isInstanceOf(TokenExpiredException.class);
-
-		assertThat(MDC.get("memberId")).isNull();
-	}
-
-	@Test
-	@DisplayName("이미 인증된 memberId가 있으면 만료 토큰의 memberId로 덮어쓰지 않는다")
-	void doesNotOverwriteAuthenticatedMemberId() {
-		memberIdLogContext.bind(1L);
-
-		assertThatThrownBy(() -> jwtValidator.validate(expired(2L, "refresh")))
-			.isInstanceOf(TokenExpiredException.class);
-
-		assertThat(MDC.get("memberId")).isEqualTo("1");
+		assertThatThrownBy(() -> jwtValidator.validate(token))
+			.isInstanceOfSatisfying(TokenExpiredException.class, e -> assertThat(e.memberId()).isEmpty());
 	}
 }
