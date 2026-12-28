@@ -8,9 +8,12 @@ import org.sopt.routee.auth.internal.repository.RefreshTokenRepository;
 import org.sopt.routee.auth.internal.repository.TokenBlacklistRepository;
 import org.sopt.routee.auth.internal.service.dto.command.LoginCommand;
 import org.sopt.routee.auth.internal.exception.InvalidTokenException;
+import org.sopt.routee.auth.internal.exception.TokenExpiredException;
 import org.sopt.routee.auth.internal.jwt.JwtParser;
 import org.sopt.routee.auth.internal.jwt.JwtProvider;
 import org.sopt.routee.auth.internal.jwt.JwtValidator;
+import org.sopt.routee.auth.internal.jwt.MemberIdLogContext;
+import org.sopt.routee.auth.internal.jwt.TokenFailureReason;
 import org.sopt.routee.auth.internal.jwt.TokenType;
 import org.sopt.routee.auth.internal.service.dto.result.TokenResult;
 import org.sopt.routee.external.api.port.OidcVerifyPort;
@@ -37,12 +40,14 @@ public class AuthService {
 	private final JwtProperties jwtProperties;
 	private final RefreshTokenRepository refreshTokenRepository;
 	private final TokenBlacklistRepository tokenBlacklistRepository;
+	private final MemberIdLogContext memberIdLogContext;
 
 	public TokenResult login(LoginCommand command) {
 		String oauthId = oidcVerifyPort.extractSubject(command.provider(), command.idToken());
 
 		TokenClaimsResult tokenClaims =
 			memberUseCase.getTokenResult(oauthId, command.provider(), command.authorizationCode());
+		memberIdLogContext.bind(tokenClaims.memberId());
 
 		TokenResult tokenResult = issueTokenPair(tokenClaims.memberId(), tokenClaims.memberRole());
 		log.info("Login succeeded. memberId={}, provider={}", tokenClaims.memberId(), command.provider());
@@ -51,22 +56,29 @@ public class AuthService {
 	}
 
 	public TokenResult reissue(String refreshToken) {
-		Claims claims = jwtValidator.validate(refreshToken);
+		Claims claims = validate(refreshToken);
+		long memberId = jwtParser.extractMemberId(claims);
+		memberIdLogContext.bind(memberId);
 
 		if (jwtParser.extractTokenType(claims) != TokenType.REFRESH) {
+			log.info("Token reissue rejected. reason={}", TokenFailureReason.NOT_REFRESH_TOKEN);
 			throw new InvalidTokenException();
 		}
 
 		if (!refreshTokenRepository.deleteIfExists(refreshToken)) {
+			log.info("Token reissue rejected. reason={}", TokenFailureReason.REFRESH_TOKEN_NOT_FOUND);
 			throw new InvalidTokenException();
 		}
 
-		return issueTokenPair(jwtParser.extractMemberId(claims), jwtParser.extractMemberRole(claims).name());
+		TokenResult tokenResult = issueTokenPair(memberId, jwtParser.extractMemberRole(claims).name());
+		log.info("Token reissue succeeded. memberId={}", memberId);
+
+		return tokenResult;
 	}
 
 	public void logout(String accessToken, String refreshToken) {
-		Claims accessClaims = jwtValidator.validate(accessToken);
-		Claims refreshClaims = jwtValidator.validate(refreshToken);
+		Claims accessClaims = validate(accessToken);
+		Claims refreshClaims = validate(refreshToken);
 
 		if (jwtParser.extractTokenType(refreshClaims) != TokenType.REFRESH) {
 			throw new InvalidTokenException();
@@ -90,6 +102,16 @@ public class AuthService {
 
 		tokenBlacklistRepository.blacklistHash(accessTokenHash, ttl);
 		refreshTokenRepository.deleteHash(refreshTokenHash);
+	}
+
+	private Claims validate(String token) {
+		try {
+			return jwtValidator.validate(token);
+		} catch (TokenExpiredException e) {
+			e.memberId().ifPresent(memberIdLogContext::bindIfAbsent);
+			log.info("JWT validation failed. reason={}", TokenFailureReason.EXPIRED);
+			throw e;
+		}
 	}
 
 	private TokenResult issueTokenPair(long memberId, String memberRole) {

@@ -1,0 +1,17 @@
+package org.sopt.routee.auth.internal.jwt;
+
+public enum TokenFailureReason {
+
+	EXPIRED,
+	INVALID_SIGNATURE,
+	MALFORMED,
+	UNSUPPORTED,
+	INVALID_CLAIM,
+	UNCLASSIFIED,
+
+	BLACKLISTED,
+	MEMBER_NOT_FOUND,
+
+	NOT_REFRESH_TOKEN,
+	REFRESH_TOKEN_NOT_FOUND
+}
